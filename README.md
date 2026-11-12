@@ -12,6 +12,10 @@ The pipeline takes a datasource — identified by a NAR article URL, a datasourc
 nar-biothings-scanner (optional discovery)
         │
         ▼
+Stage 0 — Triage (metadata only, ≤2 calls)
+        │  Rejects: not a resource / already ingested / out of scope
+        │  TRIAGE_REJECT → one line in pipeline_state.json, no files
+        ▼
 Stage 1 — Datasource Evaluation (relevancy + site inspection, single pass)
         │  Verdict: RECOMMEND_INGEST / NEEDS_REVIEW / DO_NOT_INGEST
         │  Status:  VERIFIED / PARTIALLY_VERIFIED / BLOCKED
@@ -127,7 +131,50 @@ Launch the agent from the repo root (so outputs land in `agent_outputs/`). `agen
 **Discover new candidates from a NAR issue:**
 > Ask the agent to run `nar-biothings-scanner` on NAR 2025 or 2026.
 
-**Pipeline flags** (append to the request): `--skip-plugin` (stop after evaluation), `--force` (continue past `NEEDS_REVIEW`), `--with-reports` (also write `.md` reports), `--with-parser-report` (include `parser_report.json`).
+## Pipeline Flags
+
+Append flags to the end of a pipeline prompt. They can be combined (e.g. `--skip-plugin --with-reports`).
+
+| Flag | What it does | Default without the flag |
+|------|--------------|--------------------------|
+| `--skip-plugin` | Stop after Stage 1 (evaluation); no plugin is generated | Continues to Stage 2 if the source passes |
+| `--skip-triage` | Skip Stage 0 triage and go straight to Stage 1 | Triage runs first |
+| `--force` | Re-run a source already in `pipeline_state.json`, continue past `NEEDS_REVIEW`, and turn off the Stage 1 early license check | Already-processed sources are skipped |
+| `--with-relevancy-report` | Write `<name>_relevancy.json` even when the source is rejected (triage or `DO_NOT_INGEST`) | Rejects get only one line in `pipeline_state.json` |
+| `--with-reports` | Also write `.md` reports at each stage | JSON only |
+| `--with-parser-report` | Add `parser_report.json` to the plugin folder | Not written |
+
+**What gets written by default**
+
+| Outcome | Files |
+|---------|-------|
+| Triage reject (`TRIAGE_REJECT`) | One line in `pipeline_state.json` |
+| `DO_NOT_INGEST` | One line in `pipeline_state.json` |
+| `BLOCKED` (no usable downloads) | `_relevancy.json`, `_inspection.json`, state line |
+| Passes | `_relevancy.json`, `_inspection.json`, `<name>_plugin/`, state line |
+
+## Command Reference
+
+In Claude Code, start the first prompt of a session with `Read claude/CLAUDE.md, then ...`.
+
+| Goal | Prompt |
+|------|--------|
+| **Full pipeline (default, minimal output)** | `Run the full BioThings pipeline for <URL or name>` |
+| Full pipeline, every report written | `Run the full BioThings pipeline for <URL or name> --with-reports --with-relevancy-report --with-parser-report` |
+| Evaluate only, no plugin | `Run the full BioThings pipeline for <URL or name> --skip-plugin` |
+| Dispute a triage reject | `Run the full BioThings pipeline for <URL or name> --skip-triage` |
+| Explain a reject in writing, no plugin | `Run the full BioThings pipeline for <URL or name> --skip-triage --with-relevancy-report --skip-plugin` |
+| Re-run an already processed source | `Run the full BioThings pipeline for <URL or name> --force` |
+| Triage only | `Run only Stage 0 triage from claude/SKILL.md for <URL>` |
+| Stage 1 only (no triage) | `Evaluate <name or URL> for BioThings ingestion` |
+| Stage 2 only | `Generate a BioThings plugin for <name>` |
+| Several URLs in one go | See [Batch](#batch) below |
+| Find candidates in a NAR issue | `Run nar-biothings-scanner on NAR 2026` |
+| Model a plugin as KG edges | `Model <name>'s plugin output as KG edges` |
+| Benchmark (default: relevancy, 10 cases) | `pipeline-benchmarker` |
+| Benchmark triage rules | `pipeline-benchmarker triage` |
+
+**Accepted inputs:** an OUP/NAR article URL, another journal URL or DOI (e.g. cell.com), a datasource homepage, or a datasource name.
 
 ## Example Prompts
 
@@ -139,6 +186,19 @@ Paste these into Claude Code (or Cline) from the repo root. In Claude Code, star
 Run the full BioThings pipeline for https://bioinformatics.charite.de/withdrawn_3/
 Run the full BioThings pipeline for CircTarget --skip-plugin
 Run the full BioThings pipeline for HMDD --force --with-reports
+Run the full BioThings pipeline for https://www.cell.com/cell-metabolism/fulltext/S1550-4131(26)00392-X
+```
+
+### Batch
+
+```text
+Run the full BioThings pipeline for each URL below, one at a time.
+Run Stage 0 triage first for each, keep default output, and don't stop between items.
+At the end, print one summary table: name | DOI | decision | rule or reason.
+
+<URL 1>
+<URL 2>
+<URL 3>
 ```
 
 ### Single stages
@@ -167,6 +227,7 @@ Uses `pipeline-benchmarker`; results go to `claude/benchmark_outputs/<run_id>/`.
 
 ```text
 Run the pipeline benchmark                          # default: core cases, relevancy stage only (fastest)
+Run the pipeline benchmark for triage               # the 10 Stage 0 triage cases; run after editing triage rules
 Run the pipeline benchmark on all cases and stages  # slowest — includes plugin builds
 Run the pipeline benchmark for plugins              # only cases with a plugin stage
 Run the pipeline benchmark for ecbd and signor      # specific case IDs
@@ -184,16 +245,30 @@ Stage 2 runs this automatically, but to re-check a plugin yourself:
 ```bash
 cd agent_outputs/<name>_datasource/<name>_plugin
 
-# biothings-cli calls git internally — a local-only repo with a dummy remote is enough
-git init && git add . && git commit -m "Initial plugin files"
-git remote add origin /dev/null
+# 1. One-time setup: biothings-cli calls git internally — a local-only repo with a dummy remote is enough
+git init && git add . && git commit -m "Initial plugin files" --allow-empty
+git remote add origin /dev/null 2>/dev/null || true
 
-biothings-cli dataplugin validate    # lint manifest.json
-biothings-cli dataplugin dump        # run version.py, download data_url files
-biothings-cli dataplugin upload      # run parser.load_data() into local SQLite
-biothings-cli dataplugin list        # confirm the collection exists
-biothings-cli dataplugin inspect -s <name>   # field types + stats
+# 2. On re-runs only: clear stale hub state (keeps downloaded data in .biothings_hub/archive/)
+rm -f .biothings_hub/data_src_database .biothings_hub/data_src_database-journal .biothings_hub/biothings_hubdb
+
+# 3. The 6 validation steps, in order
+biothings-cli dataplugin validate                              # lint manifest.json
+biothings-cli dataplugin dump                                  # run version.py, download data_url files
+biothings-cli dataplugin upload                                # run parser.load_data() into local SQLite
+biothings-cli dataplugin list                                  # confirm the collection exists and its doc count
+biothings-cli dataplugin inspect -s <name> --limit 1000        # field types + stats (drop --limit for small sources)
+biothings-cli dataplugin inspect -s <name> --mode mapping      # check mapping.py against the uploaded docs
 ```
+
+| Step | Passes when |
+|------|-------------|
+| `validate` | Exit 0, no ERROR or FAIL lines |
+| `dump` | Files downloaded and a release string returned |
+| `upload` | **More than 0 documents** (exit 0 with 0 docs is a failure) |
+| `list` | The collection is listed with the expected count |
+| `inspect` | Expected fields present; `_id` format as expected |
+| `inspect --mode mapping` | No type or structure conflicts with `mapping.py` |
 
 **An `upload` that exits 0 but yields zero documents is a failure.** Check the doc count in `list`/`inspect`.
 
@@ -215,7 +290,7 @@ Given one datasource (name/URL), answers five questions in one pass: **is it rel
 - **Outputs** (to `agent_outputs/<name>_datasource/`):
   - `<name>_relevancy.json` — verdict (`RECOMMEND_INGEST` / `NEEDS_REVIEW` / `DO_NOT_INGEST`), scores, license, URLs
   - `<name>_inspection.json` — status (`VERIFIED` / `PARTIALLY_VERIFIED` / `BLOCKED`), download files, schema/fields classified NOVEL vs REDUNDANT, recommended `_id` strategy, and a `plugin_inputs` block consumed directly by Stage 2
-- **Gate**: a `DO_NOT_INGEST` verdict stops the pipeline here — no Stage 2 run.
+- **Gate**: a `DO_NOT_INGEST` verdict stops the pipeline here — no Stage 2 run. By default a rejected source gets only a `pipeline_state.json` line with the reason; add `--with-relevancy-report` to keep `<name>_relevancy.json`.
 
 ### `biothings-plugin-generator` — Stage 2
 
@@ -225,8 +300,9 @@ Takes the inspection JSON's `plugin_inputs` and generates the actual ingestion c
   - `manifest.json` — data URLs, parser reference, license/publication metadata
   - `parser.py` — generator function that yields `_id`-keyed documents
   - `version.py` — fetches the datasource's current release string
+  - `mapping.py` — Elasticsearch mapping inferred from the parser's actual output
   - `README.md` — why these files/fields were chosen, sample output docs, field coverage %, CLI test results
-- Also runs `biothings-cli validate → dump → upload → list → inspect` and updates `references/built-plugins-index.md`.
+- Also runs `biothings-cli validate → dump → upload → list → inspect → inspect --mode mapping` and updates `references/built-plugins-index.md`.
 
 ### `pipeline-benchmarker` — QA, run on demand
 

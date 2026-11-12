@@ -49,11 +49,21 @@ Follow the resolution procedure in [references/nar-url-resolution.md](references
 
 Extract all evaluation-relevant information from the resolved paper before proceeding.
 
+**If the orchestrator's Stage 0 triage already resolved the citation** (title, DOI, PMID, abstract), reuse it. Do not look it up again; go straight to fetching the full text if you need it.
+
 Parse input and extract:
 - Datasource name
 - Homepage / documentation URL
 - Download or API URL(s)
 - Stated license / terms of use
+
+#### 1a.2 Early Openness Check (short-circuit before downloads)
+
+Before 1b–1d (finding download files, sampling schema, checking the API), make a quick license/access check. It should take one fetch of the site's homepage, terms, about, or download page, plus the license statement already in the paper:
+- Look for: the stated data license, "All rights reserved", terms banning redistribution/mirroring/scraping, subscription-only or login-only bulk access.
+- If an openness **blocker is certain** (explicit "All rights reserved" with no data license, terms that forbid redistribution, downloads only behind login or subscription, or no license stated anywhere on site or paper), set openness FAIL and **skip 1b–1d**. Finish 1e (record the exact license text and URL as evidence) and 1f, then go straight to Phase 2 scoring, applying the normal verdict rules. Download and schema details cannot change an openness FAIL, so collecting them would be wasted work. Score novelty from the paper's described content.
+- If the license is unclear, permissive, or merely NC (non-commercial), continue normally with 1b. NC is scored in Phase 2, not short-circuited.
+- **Exception:** the `--force` flag, or a user request to track restricted sources, disables this short-circuit.
 
 #### 1b. Visit the Canonical Site & Find Download Files
 
@@ -175,9 +185,12 @@ If evidence is missing, explicitly list unknowns — do not guess.
 |--------------------|------------------------------------------------------------|
 | `RECOMMEND_INGEST` | Proceed to Phase 3 immediately                             |
 | `NEEDS_REVIEW`     | Proceed to Phase 3 (log warning; user can override)        |
-| `DO_NOT_INGEST`    | **STOP.** Save the relevancy JSON and report. Do not continue to inspection. |
+| `DO_NOT_INGEST`    | **STOP.** Update `pipeline_state.json` and report in chat. Do not continue to inspection. |
 
-If stopping at this gate, still save `_relevancy.json` and update `pipeline_state.json` before stopping.
+If stopping at this gate:
+- **Always** update `pipeline_state.json` (see 4c). Include a one-sentence `reason` field naming the deciding factor (e.g. "Openness FAIL: 'All rights reserved', no data license"), because by default no other file records why the source was rejected.
+- **Write `_relevancy.json` only if the user passed `--with-relevancy-report`** (or explicitly asked for a report). Otherwise do not create the `<name>_datasource/` folder at all.
+- Always print the verdict, the three scores, and the deciding reason in chat, so the result is visible without a file.
 
 ### Phase 3: Deep Inspection
 
@@ -237,6 +250,8 @@ Save both JSON files to `agent_outputs/<DATASOURCE_NAME>_datasource/`. Use lower
 #### 4a. Save Relevancy JSON
 
 Save to `agent_outputs/<DATASOURCE_NAME>_datasource/<DATASOURCE_NAME>_relevancy.json`.
+
+Write this file when the verdict is `RECOMMEND_INGEST` or `NEEDS_REVIEW`, because the plugin generator and later reviews need it. For `DO_NOT_INGEST`, write it only with `--with-relevancy-report` (see the Relevancy Check gate).
 
 ```json
 {
@@ -364,7 +379,7 @@ Read `agent_outputs/pipeline_state.json` and update this datasource's entry with
 - From relevancy: `stage`, `verdict`, `scores`, `eval_date`
 - From inspection: `stage: "inspected"`, `inspection_status`, `data_url`, `target_api`, `inspection_date`
 
-If the gate stopped the pipeline at DO_NOT_INGEST, set `stage: "evaluated"` (not "inspected").
+If the gate stopped the pipeline at DO_NOT_INGEST, set `stage: "evaluated"` (not "inspected") and add a `reason` field (one sentence naming the deciding factor). If the 1a.2 early openness check fired, also add `"short_circuit": "early_openness"`.
 
 Write it back.
 
