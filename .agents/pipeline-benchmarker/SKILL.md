@@ -7,7 +7,7 @@ description: >-
   relevancy/site-inspection stages against known verdicts and evaluates
   plugin output by inspecting actual data (document counts, field coverage,
   _id format, manifest accuracy) with detailed per-session reports.
-  Saves structured JSON results to benchmark_outputs/. Do not use for
+  Saves structured JSON results to benchmark_outputs/ (repo root). Do not use for
   general testing or non-BioThings benchmarks.
 ---
 
@@ -20,7 +20,7 @@ description: >-
 - To compare model versions: run with model A, then model B, diff the results
 
 ## How It Works
-1. Load `references/benchmark-cases.json` — 30 curated cases with expert ground truth (all tagged `core`). By stage: 10 `relevancy`, 4 `site_inspection`, 22 `plugin`. `molbic` and `persade` have `"stages": []` — they document known blockers (`blocked_reason`) and are skipped with a note, never run
+1. Load `references/benchmark-cases.json` — 40 curated cases with expert ground truth (all tagged `core`). By stage: 10 `triage` (5 `triage_positive` that must PASS, 5 `triage_negative` that must be rejected), 10 `relevancy`, 4 `site_inspection`, 22 `plugin`. `molbic` and `persade` have `"stages": []` — they document known blockers (`blocked_reason`) and are skipped with a note, never run
 2. For each selected case, invoke the relevant pipeline skill(s) fresh (do NOT use cached outputs from `agent_outputs/`)
 3. Parse the structured fields from each skill's output
 4. For relevancy/site_inspection: score against ground truth using rubrics below
@@ -37,11 +37,20 @@ Override with:
 - `pipeline-benchmarker relevancy` — relevancy stage only, all core cases (same as default)
 - `pipeline-benchmarker plugins` — only cases with a `plugin` stage (22 cases: the 4 `full_pipeline` cases ecbd, signor, coconut, rnacentral, plus the 18 `plugin_only` cases). Slow — downloads real data and runs `biothings-cli` for each
 - `pipeline-benchmarker ecbd signor` — specific case IDs only
-- `pipeline-benchmarker --stage site_inspection` — only site_inspection stage for eligible cases
+- `pipeline-benchmarker site_inspection stage only` — only site_inspection stage for eligible cases
 - `pipeline-benchmarker robustness` — only cases tagged `blocked` or `no_license` (tests hard-stop detection). Runnable: gofcards (`blocked`), circtarget (`no_license`); molbic and persade are listed as skipped (no stages)
 - `pipeline-benchmarker nar_2024_batch` — any tag selects matching cases, e.g. the 12 NAR 2024 plugin cases
+- `pipeline-benchmarker triage` — only the 10 `triage` cases (cheap: ≤2 metadata calls each, no site visits). Run this after any change to the Stage 0 rules in `.agents/biothings-pipeline/SKILL.md`
 
 ## Stage Execution
+
+### Stage 0 — Triage
+For each case with `"triage"` in `stages`:
+1. Apply ONLY Stage 0 of the orchestrator `SKILL.md` to the case's `url` / `test_prompt`. Stop at the triage decision; do not run Stage 1 even on `PASS`.
+2. Skip the "already processed?" check against `agent_outputs/pipeline_state.json`. Benchmarks must evaluate fresh, and a prior entry would short-circuit the rules under test.
+3. Do NOT write to `agent_outputs/pipeline_state.json` during benchmarking.
+4. Record `decision` (`PASS` / `TRIAGE_REJECT`), `rule` (if rejected), the one-sentence reason, and the number of network calls used.
+5. Score with the Triage Rubric and save the output to `benchmark_outputs/<run_id>/<case_id>_triage.md`.
 
 ### Stage 1 — Relevancy Evaluation
 For each case with `"relevancy"` in `stages`:
@@ -187,6 +196,11 @@ Add any `MISMATCH`, unexpected `ABSENT_IN_PLUGIN`, or uncovered fields to the se
 When adding a new benchmark case with a plugin stage, determine which type applies by checking whether the source database has a per-record REST API endpoint. If it does, add a `GET_JSON` or `POST_JSON` block. If not (bulk-only download, self-signed TLS, no REST API), set `type: "not_available"` with a reason string — this explicitly documents the decision rather than leaving it ambiguous.
 
 ## Scoring Rubrics
+
+### Triage Rubric (max 2 points)
+- Decision matches ground truth: 1 point
+- For `triage_negative` cases, rule matches ground truth `rule`: 1 point. For `triage_positive` cases, this point is awarded when the case stayed within budget (≤2 network calls)
+- **Critical failure:** `TRIAGE_REJECT` on a `triage_positive` case scores 0 points total and is listed first in the summary. A false reject silently drops a real datasource, which is worse than a missed reject (a missed reject only costs a full Stage 1 run)
 
 ### Relevancy Rubric (max 8 points)
 - Verdict exact match: 3 points
@@ -483,6 +497,7 @@ REGRESSIONS vs prior run: ttd (was NEEDS_REVIEW, now RECOMMEND_INGEST)
 - **NEVER reuse** existing files in `agent_outputs/` — always invoke each skill fresh
 - A RECOMMEND_INGEST prediction for a `blocked` or `no_license` case = critical failure
 - A RECOMMEND_INGEST prediction for a `do_not_ingest` case = critical failure (skipped a level)
+- A TRIAGE_REJECT for a `triage_positive` case = critical failure (a real datasource would be dropped before evaluation)
 - `upload` with 0 documents = FAIL regardless of exit code
 - `inspect --mode mapping` reporting a type/structural conflict that would fail to load into Elasticsearch = FAIL; a missing/sparse field with no other conflicts = PARTIAL, not FAIL
 - If a skill errors or produces no parseable output: relevancy/site_inspection score = 0; plugin status = FAIL with error details recorded
@@ -498,6 +513,7 @@ REGRESSIONS vs prior run: ttd (was NEEDS_REVIEW, now RECOMMEND_INGEST)
 ## Example Invocations
 - `pipeline-benchmarker` — quick relevancy-only run on the 10 core cases with a relevancy stage
 - `pipeline-benchmarker all` — full pipeline run (takes longer; downloads real data)
+- `pipeline-benchmarker triage` — the 10 triage cases; fast check that Stage 0 rejects non-candidates without dropping real datasources
 - `pipeline-benchmarker robustness` — gofcards + circtarget (molbic, persade skipped — no stages); tests hard-stop detection
-- `pipeline-benchmarker ecbd signor --stage plugin` — re-run plugin stage only for two known-good cases
+- `pipeline-benchmarker ecbd signor, plugin stage only` — re-run plugin stage only for two known-good cases
 https://coconut.naturalproducts.net/api-documentation

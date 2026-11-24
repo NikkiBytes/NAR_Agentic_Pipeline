@@ -63,7 +63,7 @@ Before 1b–1d (finding download files, sampling schema, checking the API), make
 - Look for: the stated data license, "All rights reserved", terms banning redistribution/mirroring/scraping, subscription-only or login-only bulk access.
 - If an openness **blocker is certain** (explicit "All rights reserved" with no data license, terms that forbid redistribution, downloads only behind login or subscription, or no license stated anywhere on site or paper), set openness FAIL and **skip 1b–1d**. Finish 1e (record the exact license text and URL as evidence) and 1f, then go straight to Phase 2 scoring, applying the normal verdict rules. Download and schema details cannot change an openness FAIL, so collecting them would be wasted work. Score novelty from the paper's described content.
 - If the license is unclear, permissive, or merely NC (non-commercial), continue normally with 1b. NC is scored in Phase 2, not short-circuited.
-- **Exception:** the `--force` flag, or a user request to track restricted sources, disables this short-circuit.
+- **Exception:** a **force** request (see the orchestrator's Options), or a user request to track restricted sources, disables this short-circuit.
 
 #### 1b. Visit the Canonical Site & Find Download Files
 
@@ -189,7 +189,7 @@ If evidence is missing, explicitly list unknowns — do not guess.
 
 If stopping at this gate:
 - **Always** update `pipeline_state.json` (see 4c). Include a one-sentence `reason` field naming the deciding factor (e.g. "Openness FAIL: 'All rights reserved', no data license"), because by default no other file records why the source was rejected.
-- **Write `_relevancy.json` only if the user passed `--with-relevancy-report`** (or explicitly asked for a report). Otherwise do not create the `<name>_datasource/` folder at all.
+- **Write `_relevancy.json` only if the user asked for the **relevancy report** (or otherwise explicitly asked for a report). Otherwise do not create the `<name>_datasource/` folder at all.
 - Always print the verdict, the three scores, and the deciding reason in chat, so the result is visible without a file.
 
 ### Phase 3: Deep Inspection
@@ -251,7 +251,7 @@ Save both JSON files to `agent_outputs/<DATASOURCE_NAME>_datasource/`. Use lower
 
 Save to `agent_outputs/<DATASOURCE_NAME>_datasource/<DATASOURCE_NAME>_relevancy.json`.
 
-Write this file when the verdict is `RECOMMEND_INGEST` or `NEEDS_REVIEW`, because the plugin generator and later reviews need it. For `DO_NOT_INGEST`, write it only with `--with-relevancy-report` (see the Relevancy Check gate).
+Write this file when the verdict is `RECOMMEND_INGEST` or `NEEDS_REVIEW`, because the plugin generator and later reviews need it. For `DO_NOT_INGEST`, write it only when the user asked for the **relevancy report** (see the Relevancy Check gate).
 
 ```json
 {

@@ -2,7 +2,7 @@
 
 An agentic pipeline for discovering, evaluating, and ingesting biomedical datasources from the [Nucleic Acids Research (NAR) Database Issue](https://academic.oup.com/nar/issue/53/D1) into the [BioThings](https://biothings.io) API ecosystem (MyChem.info, MyGene.info, MyDisease.info, MyVariant.info, pending.api).
 
-Given nothing more than a datasource name or URL, the pipeline decides whether it's worth ingesting, checks that its data is actually reachable and usable, and — if so — writes the BioThings plugin code needed to pull it in. Claude/Cline agent skills drive each step; gated verdicts stop the run early on datasources that turn out to be duplicates, closed, or unreachable, so effort isn't wasted generating plugins for sources that shouldn't be ingested.
+Given nothing more than a datasource name or URL, the pipeline decides whether it's worth ingesting, checks that its data is actually reachable and usable, and — if so — writes the BioThings plugin code needed to pull it in. Agent skills (plain Markdown instructions any coding agent can follow) drive each step; gated verdicts stop the run early on datasources that turn out to be duplicates, closed, or unreachable, so effort isn't wasted generating plugins for sources that shouldn't be ingested.
 
 ## Overview
 
@@ -41,16 +41,17 @@ Testing happens at two levels:
 
 ```
 NAR_Agentic_Pipeline/
-├── claude/                        # Claude / Cline agent skills (the live implementation)
-│   ├── CLAUDE.md                  # Project rules for Claude
-│   ├── SKILL.md                   # Full pipeline orchestrator
-│   ├── .clinerules                # Cline hook → reads CLAUDE.md on startup
+├── AGENTS.md                      # Project rules + setup steps for any agent (Codex, Claude Code, Cline, …)
+├── CLAUDE.md                      # Pointer: imports AGENTS.md for Claude Code
+├── .clinerules                    # Pointer: tells Cline to read AGENTS.md
+├── .agents/                       # Agent skills (one folder per skill, each with SKILL.md + references/)
+│   ├── biothings-pipeline/        # Full pipeline orchestrator (/biothings-pipeline)
 │   ├── nar-biothings-scanner/     # Upstream discovery skill
 │   ├── datasource-evaluation/     # Stage 1: relevancy analysis + site inspection combined
 │   ├── biothings-plugin-generator/# Stage 2: plugin generation
-│   ├── pipeline-benchmarker/      # Evaluation: accuracy against curated ground-truth cases
-│   ├── benchmark_outputs/         # Results written by pipeline-benchmarker (gitignored)
-│   └── references/                # Shared reference data (known sources, pending plugins)
+│   └── pipeline-benchmarker/      # Evaluation: accuracy against curated ground-truth cases
+├── .claude/skills -> ../.agents   # Symlink so Claude Code auto-discovers the same skills
+├── benchmark_outputs/             # Results written by pipeline-benchmarker (gitignored)
 ├── agent_outputs/                 # All pipeline outputs (JSON + plugins)
 │   └── pipeline_state.json        # Tracks every datasource processed
 └── Pipeline_Scan_and_Verify_plugins.md   # Active pipeline run doc (candidates + status)
@@ -58,14 +59,17 @@ NAR_Agentic_Pipeline/
 
 ## Pipeline Skills
 
-All skills live under `claude/`:
+All skills live under `.agents/`. Each one can be triggered by a plain request; in agents that support it, also as a slash command (`/<skill-name>`).
 
-| Skill | Purpose |
-|-------|---------|
-| `nar-biothings-scanner` | Scan a NAR Database Issue to discover 10–20 ingestible candidates |
-| `datasource-evaluation` | Score a datasource for relevance, novelty, and openness; verify download URLs and sample the data schema — combined relevancy + inspection in one pass |
-| `biothings-plugin-generator` | Generate `manifest.json`, `parser.py`, `version.py`, and `README.md` |
-| `pipeline-benchmarker` | Evaluate pipeline accuracy against curated ground-truth cases |
+| Skill | Purpose | Output |
+|-------|---------|--------|
+| `biothings-pipeline` | Orchestrator: runs triage → evaluation → plugin generation end to end | The outputs of each stage it reaches, plus an entry in `agent_outputs/pipeline_state.json` |
+| `nar-biothings-scanner` | Scan a NAR Database Issue to discover 10–20 ingestible candidates | `agent_outputs/NAR_BioThings_Ingestion_Report_<YEAR>.md` |
+| `datasource-evaluation` | Score a datasource for relevance, novelty, and openness; verify download URLs and sample the data schema — combined relevancy + inspection in one pass | `<name>_relevancy.json`, `<name>_inspection.json` (rejects: only a `pipeline_state.json` entry) |
+| `biothings-plugin-generator` | Generate the plugin code and validate it with `biothings-cli` | `<name>_plugin/`: `manifest.json`, `parser.py`, `version.py`, `mapping.py`, `README.md` |
+| `pipeline-benchmarker` | Evaluate pipeline accuracy against curated ground-truth cases | `benchmark_outputs/<run_id>/` |
+
+Paths without a folder are under `agent_outputs/<name>_datasource/`. See [Outputs](#outputs) and [Skills in Detail](#skills-in-detail) for what each file contains.
 
 ## Outputs
 
@@ -86,13 +90,39 @@ agent_outputs/
 
 ## Getting Started
 
-### Prerequisites
+### Quick setup
 
-- Python ≥ 3.10
-- `git` and `curl` (used by the skills and by `biothings-cli`)
-- An agent host: [Claude Code](https://claude.com/claude-code) or the [Cline](https://github.com/clinebot/cline) VS Code extension
+You need Python ≥ 3.10, `git`, `curl`, and a coding agent ([Codex](https://openai.com/codex/), [Claude Code](https://claude.com/claude-code), [Cline](https://github.com/clinebot/cline), Cursor, Gemini CLI, …).
 
-### Install
+```bash
+git clone https://github.com/<org>/NAR_Agentic_Pipeline.git
+cd NAR_Agentic_Pipeline
+```
+
+Start your agent in that folder and paste:
+
+```text
+Read AGENTS.md and set up this repo following its Setup section.
+```
+
+The agent creates `.venv`, installs the dependencies, checks that `biothings-cli` works, and fixes the known `biothings`/`typer` version clash if it comes up. You don't run `pip` yourself. Then ask for a run, e.g. `Run the full BioThings pipeline for SIGNOR`.
+
+### How each agent finds the instructions
+
+All project rules live in [`AGENTS.md`](AGENTS.md), and all skills in [`.agents/`](.agents/). Nothing in the pipeline depends on one vendor.
+
+| Agent | What it loads automatically |
+|-------|----------------------------|
+| Codex, Cursor, Gemini CLI, and other agents that support `AGENTS.md` | `AGENTS.md` |
+| Claude Code | `CLAUDE.md`, which imports `AGENTS.md`; skills through the `.claude/skills` symlink, so `/biothings-pipeline` works |
+| Cline | `.clinerules`, which points to `AGENTS.md` |
+| Anything else (e.g. a chat assistant with file access, your own agent) | Nothing. Start with `Read AGENTS.md and follow it.` |
+
+> **Windows:** git may check out the `.claude/skills` symlink as a plain text file. This only affects Claude Code's slash commands. Run `git config core.symlinks true` before cloning, or just ask for the skill in words.
+
+### Step-by-step setup (manual)
+
+If you'd rather install by hand, or aren't using an agent for setup:
 
 ```bash
 git clone https://github.com/<org>/NAR_Agentic_Pipeline.git
@@ -110,20 +140,16 @@ biothings-cli --help    # should list the `dataplugin` command, not a traceback
 
 ### Optional: NCBI API key
 
-Stage 1 verifies DOIs/PMIDs through NCBI E-utilities, which are rate-limited to 3 requests/s without a key. This is usually fine for single datasources; for scanner or benchmark runs, get a key ([NCBI account settings](https://www.ncbi.nlm.nih.gov/account/settings/)) and tell the agent to append `&api_key=<your-key>` to E-utilities calls (see [`nar-url-resolution.md`](claude/datasource-evaluation/references/nar-url-resolution.md)).
+Stage 1 verifies DOIs/PMIDs through NCBI E-utilities, which are rate-limited to 3 requests/s without a key. This is usually fine for single datasources; for scanner or benchmark runs, get a key ([NCBI account settings](https://www.ncbi.nlm.nih.gov/account/settings/)) and tell the agent to append `&api_key=<your-key>` to E-utilities calls (see [`nar-url-resolution.md`](.agents/datasource-evaluation/references/nar-url-resolution.md)).
 
 ### First run
 
-Launch the agent from the repo root (so outputs land in `agent_outputs/`). `agent_outputs/` and `pipeline_state.json` are created on the first run.
-
-- **Cline**: `claude/.clinerules` points the agent at `claude/CLAUDE.md` automatically.
-- **Claude Code**: rules in `claude/CLAUDE.md` aren't loaded at startup from the repo root, so reference them in your first prompt:
-  `Read claude/CLAUDE.md, then run the full BioThings pipeline for SIGNOR`
+Launch the agent from the repo root (so outputs land in `agent_outputs/`). `agent_outputs/` and `pipeline_state.json` are created on the first run. Ask: `Run the full BioThings pipeline for SIGNOR` (or, in Claude Code, `/biothings-pipeline SIGNOR`).
 
 ## Quickstart
 
 **Run the full pipeline for a datasource:**
-> See [First run](#first-run) for how the agent picks up `claude/CLAUDE.md`. Then ask: `Run the full BioThings pipeline for <URL or datasource name>`
+> Ask: `Run the full BioThings pipeline for <URL or datasource name>`, or (in agents with slash commands) type `/biothings-pipeline <URL or datasource name>`
 
 **Run a single stage:**
 > Ask the agent to invoke the individual stage skill directly (e.g., `Evaluate SIGNOR for BioThings ingestion`).
@@ -131,18 +157,20 @@ Launch the agent from the repo root (so outputs land in `agent_outputs/`). `agen
 **Discover new candidates from a NAR issue:**
 > Ask the agent to run `nar-biothings-scanner` on NAR 2025 or 2026.
 
-## Pipeline Flags
+## Pipeline Options
 
-Append flags to the end of a pipeline prompt. They can be combined (e.g. `--skip-plugin --with-reports`).
+Say what you want in plain language, in the same prompt. Options can be combined ("stop after evaluation and write the markdown reports"). The agent asks if it can't tell what you meant. The older `--flag` spellings still work.
 
-| Flag | What it does | Default without the flag |
-|------|--------------|--------------------------|
-| `--skip-plugin` | Stop after Stage 1 (evaluation); no plugin is generated | Continues to Stage 2 if the source passes |
-| `--skip-triage` | Skip Stage 0 triage and go straight to Stage 1 | Triage runs first |
-| `--force` | Re-run a source already in `pipeline_state.json`, continue past `NEEDS_REVIEW`, and turn off the Stage 1 early license check | Already-processed sources are skipped |
-| `--with-relevancy-report` | Write `<name>_relevancy.json` even when the source is rejected (triage or `DO_NOT_INGEST`) | Rejects get only one line in `pipeline_state.json` |
-| `--with-reports` | Also write `.md` reports at each stage | JSON only |
-| `--with-parser-report` | Add `parser_report.json` to the plugin folder | Not written |
+| Option | Say something like | What it does | Default without it |
+|--------|--------------------|--------------|--------------------|
+| Skip plugin | "stop after evaluation", "no plugin" | Stop after Stage 1 (evaluation); no plugin is generated | Continues to Stage 2 if the source passes |
+| Skip triage | "skip triage" | Skip Stage 0 triage and go straight to Stage 1 | Triage runs first |
+| Force | "re-run it", "force" | Re-run a source already in `pipeline_state.json`, continue past `NEEDS_REVIEW`, and turn off the Stage 1 early license check | Already-processed sources are skipped |
+| Relevancy report | "explain the reject in writing" | Write `<name>_relevancy.json` even when the source is rejected (triage or `DO_NOT_INGEST`) | Rejects get only one line in `pipeline_state.json` |
+| Markdown reports | "write the markdown reports" | Also write `.md` reports at each stage | JSON only |
+| Parser report | "include the parser report" | Add `parser_report.json` to the plugin folder | Not written |
+
+The full definitions are in the **Options** section of [`.agents/biothings-pipeline/SKILL.md`](.agents/biothings-pipeline/SKILL.md).
 
 **What gets written by default**
 
@@ -155,22 +183,20 @@ Append flags to the end of a pipeline prompt. They can be combined (e.g. `--skip
 
 ## Command Reference
 
-In Claude Code, start the first prompt of a session with `Read claude/CLAUDE.md, then ...`.
-
 | Goal | Prompt |
 |------|--------|
 | **Full pipeline (default, minimal output)** | `Run the full BioThings pipeline for <URL or name>` |
-| Full pipeline, every report written | `Run the full BioThings pipeline for <URL or name> --with-reports --with-relevancy-report --with-parser-report` |
-| Evaluate only, no plugin | `Run the full BioThings pipeline for <URL or name> --skip-plugin` |
-| Dispute a triage reject | `Run the full BioThings pipeline for <URL or name> --skip-triage` |
-| Explain a reject in writing, no plugin | `Run the full BioThings pipeline for <URL or name> --skip-triage --with-relevancy-report --skip-plugin` |
-| Re-run an already processed source | `Run the full BioThings pipeline for <URL or name> --force` |
-| Triage only | `Run only Stage 0 triage from claude/SKILL.md for <URL>` |
+| Same, as a slash command | `/biothings-pipeline <URL or name>` |
+| Full pipeline, every report written | `Run the full BioThings pipeline for <URL or name> and write every report` |
+| Evaluate only, no plugin | `Run the full BioThings pipeline for <URL or name>, stop after evaluation` |
+| Dispute a triage reject | `Run the full BioThings pipeline for <URL or name>, skip triage` |
+| Explain a reject in writing, no plugin | `Run the full BioThings pipeline for <URL or name>, skip triage, stop after evaluation, and explain the verdict in writing` |
+| Re-run an already processed source | `Re-run the full BioThings pipeline for <URL or name>` |
+| Triage only | `Run only Stage 0 triage for <URL>` |
 | Stage 1 only (no triage) | `Evaluate <name or URL> for BioThings ingestion` |
 | Stage 2 only | `Generate a BioThings plugin for <name>` |
 | Several URLs in one go | See [Batch](#batch) below |
 | Find candidates in a NAR issue | `Run nar-biothings-scanner on NAR 2026` |
-| Model a plugin as KG edges | `Model <name>'s plugin output as KG edges` |
 | Benchmark (default: relevancy, 10 cases) | `pipeline-benchmarker` |
 | Benchmark triage rules | `pipeline-benchmarker triage` |
 
@@ -178,14 +204,15 @@ In Claude Code, start the first prompt of a session with `Read claude/CLAUDE.md,
 
 ## Example Prompts
 
-Paste these into Claude Code (or Cline) from the repo root. In Claude Code, start the session's first prompt with `Read claude/CLAUDE.md, then ...` (see [First run](#first-run)).
+Paste these into your agent from the repo root.
 
 ### Full pipeline
 
 ```text
 Run the full BioThings pipeline for https://bioinformatics.charite.de/withdrawn_3/
-Run the full BioThings pipeline for CircTarget --skip-plugin
-Run the full BioThings pipeline for HMDD --force --with-reports
+Run the full BioThings pipeline for CircTarget, stop after evaluation
+Re-run the full BioThings pipeline for HMDD and write the markdown reports
+/biothings-pipeline SIGNOR
 Run the full BioThings pipeline for https://www.cell.com/cell-metabolism/fulltext/S1550-4131(26)00392-X
 ```
 
@@ -223,7 +250,7 @@ Re-test the circtarget plugin with biothings-cli and check the _id format and fi
 
 ### Benchmarking
 
-Uses `pipeline-benchmarker`; results go to `claude/benchmark_outputs/<run_id>/`.
+Uses `pipeline-benchmarker`; results go to `benchmark_outputs/<run_id>/`.
 
 ```text
 Run the pipeline benchmark                          # default: core cases, relevancy stage only (fastest)
@@ -232,11 +259,11 @@ Run the pipeline benchmark on all cases and stages  # slowest — includes plugi
 Run the pipeline benchmark for plugins              # only cases with a plugin stage
 Run the pipeline benchmark for ecbd and signor      # specific case IDs
 Run the pipeline benchmark robustness cases         # blocked / no-license hard-stop detection
-Run the pipeline benchmark with --stage site_inspection
-Compare this benchmark run against the previous one in claude/benchmark_outputs/
+Run the pipeline benchmark, site_inspection stage only
+Compare this benchmark run against the previous one in benchmark_outputs/
 ```
 
-Case IDs are listed in [`benchmark-cases.json`](claude/pipeline-benchmarker/references/benchmark-cases.json).
+Case IDs are listed in [`benchmark-cases.json`](.agents/pipeline-benchmarker/references/benchmark-cases.json).
 
 ## Testing a Generated Plugin Manually
 
@@ -272,7 +299,7 @@ biothings-cli dataplugin inspect -s <name> --mode mapping      # check mapping.p
 
 **An `upload` that exits 0 but yields zero documents is a failure.** Check the doc count in `list`/`inspect`.
 
-The full step-by-step spec (pass criteria, common failures) is in [`cli-validation-workflow.json`](claude/biothings-plugin-generator/references/cli-validation-workflow.json).
+The full step-by-step spec (pass criteria, common failures) is in [`cli-validation-workflow.json`](.agents/biothings-plugin-generator/references/cli-validation-workflow.json).
 
 
 ## Skills in Detail
@@ -290,7 +317,7 @@ Given one datasource (name/URL), answers five questions in one pass: **is it rel
 - **Outputs** (to `agent_outputs/<name>_datasource/`):
   - `<name>_relevancy.json` — verdict (`RECOMMEND_INGEST` / `NEEDS_REVIEW` / `DO_NOT_INGEST`), scores, license, URLs
   - `<name>_inspection.json` — status (`VERIFIED` / `PARTIALLY_VERIFIED` / `BLOCKED`), download files, schema/fields classified NOVEL vs REDUNDANT, recommended `_id` strategy, and a `plugin_inputs` block consumed directly by Stage 2
-- **Gate**: a `DO_NOT_INGEST` verdict stops the pipeline here — no Stage 2 run. By default a rejected source gets only a `pipeline_state.json` line with the reason; add `--with-relevancy-report` to keep `<name>_relevancy.json`.
+- **Gate**: a `DO_NOT_INGEST` verdict stops the pipeline here — no Stage 2 run. By default a rejected source gets only a `pipeline_state.json` line with the reason; ask for the relevancy report ("explain the reject in writing") to keep `<name>_relevancy.json`.
 
 ### `biothings-plugin-generator` — Stage 2
 
@@ -318,9 +345,10 @@ All stages read and update `agent_outputs/pipeline_state.json`, which tracks eac
 
 ## Contributing
 
-- **Editing a skill**: after changing any `SKILL.md` or its references, run `pipeline-benchmarker` (ask: `Run the pipeline benchmark`) and compare against the previous run in `claude/benchmark_outputs/` to catch regressions.
-- **Adding a skill**: create `claude/<skill-name>/SKILL.md` (with `name`/`description` frontmatter) plus a `references/` folder, then add it to the skills tables here and in `claude/README.md`, and to `claude/CLAUDE.md` if the orchestrator should call it.
-- **Adding benchmark cases**: append to `claude/pipeline-benchmarker/references/benchmark-cases.json` (the file the benchmarker loads) following the existing schema.
+- **Editing a skill**: after changing any `SKILL.md` or its references, run `pipeline-benchmarker` (ask: `Run the pipeline benchmark`) and compare against the previous run in `benchmark_outputs/` to catch regressions.
+- **Adding a skill**: create `.agents/<skill-name>/SKILL.md` (with `name`/`description` frontmatter) plus a `references/` folder, then add it to the skills tables here, in `.agents/README.md`, and in `AGENTS.md`.
+- **Changing project rules**: edit `AGENTS.md`. `CLAUDE.md` and `.clinerules` only point to it.
+- **Adding benchmark cases**: append to `.agents/pipeline-benchmarker/references/benchmark-cases.json` (the file the benchmarker loads) following the existing schema.
 
 ## Candidates Tracked
 
